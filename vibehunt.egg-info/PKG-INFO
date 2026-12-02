@@ -1,0 +1,107 @@
+Metadata-Version: 2.4
+Name: vibehunt
+Version: 0.2.0
+Summary: Black-box security auditor for AI-generated web applications
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: httpx>=0.27.0
+Requires-Dist: rich>=13.7.0
+Requires-Dist: typer>=0.12.0
+Provides-Extra: browser
+Requires-Dist: playwright>=1.45.0; extra == "browser"
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0.0; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.23.0; extra == "dev"
+
+# VibeHunt
+
+Estou desenvolvendo o VibeHunt desde 27/11/2026 com a ideia de cobrir um buraco bem específico: auditar, de forma externa (black-box) e não destrutiva, aplicações web geradas com ferramentas de IA como Lovable, Bolt.new, v0, Cursor e Replit.
+
+Já deixo avisado logo de cara que a ferramenta ainda não está perfeita. Várias heurísticas podem gerar falsos positivos dependendo de como o bundler empacotou o JavaScript, e ainda existem casos de borda que estou ajustando aos poucos. Se você testar em um projeto seu e encontrar algo estranho, vale abrir uma issue ou sugerir correção.
+
+## Por que criei isso
+
+A maioria dos scanners voltados para "vibe coding" no GitHub só olha o repositório local atrás de regex simples. Na prática, boa parte dos problemas mais graves em apps gerados por IA só aparece depois do deploy: uma tabela do Supabase esquecida sem RLS, uma chave `service_role` minificada dentro de um chunk do front, um source map `.js.map` aberto entregando o código TypeScript inteiro, ou um endpoint `/api/chat` exposto com SDK rodando no navegador.
+
+O VibeHunt recebe uma URL que você controla (ou tem autorização explícita para auditar), baixa os chunks JS servidos pelo front e executa checagens somente leitura em cima disso.
+
+## O que os módulos verificam
+
+- `sourcemaps`: procura arquivos `.js.map`, reconstrói os arquivos originais na memória para os outros módulos analisarem e busca comentários de segurança inacabados (`TODO: add auth`, bypass temporário).
+- `secrets`: combina assinaturas de provedores (OpenAI, Anthropic, Stripe, Resend, Groq, GitHub, AWS, URIs de banco) com entropia de Shannon e decodificação de JWT para pegar `service_role` mesmo quando o nome da variável foi minificado.
+- `supply_chain`: lista scripts de terceiros sem SRI, dependências de CDN sem versão fixada e consulta vulnerabilidades conhecidas na API do OSV.dev.
+- `supabase`: extrai URL e `anon_key` do bundle, lê o schema PostgREST (`/rest/v1/`), testa leitura anônima com `limit=1` para sinalizar tabelas sem RLS (sem despejar registros inteiros), checa `/auth/v1/settings`, buckets do Storage e referências a Edge Functions.
+- `other_baas`: verifica leitura pública em Firebase RTDB (`/.json?shallow=true`), coleções comuns no Firestore, PocketBase e inventaria endpoints Convex e Appwrite.
+- `nextjs`: testa rotas `/api/*` descobertas atrás de respostas JSON com campos sensíveis sem autenticação, busca stack traces em produção, mapeia IDs de Server Actions e procura padrões de mass assignment ou IDOR no bundle.
+- `graphql_trpc`: verifica introspecção aberta (`__schema`), suporte a batching, IDEs expostas (GraphiQL/Playground) e procedimentos tRPC acessíveis sem sessão.
+- `auth`: analisa flags de `Set-Cookie` (`Secure`, `HttpOnly`, `SameSite`), tokens salvos em `localStorage` ou `sessionStorage`, travas de admin feitas só no front e redirecionamentos abertos por query string.
+- `access_diff`: compara respostas JSON somente leitura entre uma sessão autenticada (`-H`) e uma segunda sessão (`-C`) ou requisição anônima para detectar rotas privadas sem isolamento de usuário.
+- `payments`: procura chamadas de checkout no front que enviam preço, valor ou créditos direto do navegador e lista rotas de webhook referenciadas no cliente.
+- `surfaces`: inventaria rotas de proxy/fetch de URL e upload de arquivos para revisão de endurecimento.
+- `ai`: identifica `dangerouslyAllowBrowser: true` em SDKs de LLM, chamadas diretas para APIs de provedores no browser e rotas de IA descobertas.
+- `headers`: avalia HSTS, diretivas de CSP, proteção contra clickjacking, `nosniff`, Referrer-Policy, Permissions-Policy, CORS permissivo e headers que expõem a stack.
+
+## Instalação
+
+Requer Python 3.10 ou superior:
+
+```bash
+git clone <url-do-seu-repositorio>
+cd vibehunt
+pip install -e ".[dev]"
+```
+
+## Como usar
+
+Listar os módulos disponíveis:
+
+```bash
+vibehunt modules
+```
+
+Rodar uma auditoria completa em um alvo autorizado:
+
+```bash
+vibehunt scan https://meu-app.exemplo.com --verbose
+```
+
+Rodar apenas módulos específicos ou pular algum:
+
+```bash
+vibehunt scan https://meu-app.exemplo.com --modules secrets,supabase,headers
+vibehunt scan https://meu-app.exemplo.com --exclude supply_chain --offline
+```
+
+Exportar relatórios (JSON, SARIF para GitHub Code Scanning, Markdown, HTML ou um prompt de correção pronto para colar no seu editor com IA):
+
+```bash
+vibehunt scan https://meu-app.exemplo.com \
+  --json relatorio.json \
+  --sarif relatorio.sarif \
+  --html relatorio.html \
+  --md relatorio.md \
+  --fix-prompt correcoes.txt
+```
+
+Para usar em pipeline de CI e falhar o build caso apareça algo crítico ou alto:
+
+```bash
+vibehunt scan https://staging.meu-app.exemplo.com --fail-on high
+```
+
+## Rodando os testes
+
+```bash
+pytest
+```
+
+## Limites conhecidos
+
+- A renderização dinâmica com `--browser` depende do extra opcional `playwright` (`pip install "vibehunt[browser]" && playwright install chromium`). Sem ela, o scanner analisa HTML, subpáginas e chunks estáticos.
+- Detecção de mass assignment, IDOR e lógica de pagamento no front é estática por regex: serve como ponto de partida para revisão manual, não como prova definitiva.
+- A ferramenta não dispara payloads ativos de injeção (XSS/SQLi/SSRF); o foco é auditoria não destrutiva de postura, arquitetura e vazamentos.
+- O score de exposição (0 a 100) é uma soma ponderada simples dos achados e não substitui uma análise de risco feita por humanos.
+
+## Aviso de uso
+
+Use o VibeHunt apenas em aplicações próprias ou em ambientes onde você tenha autorização explícita por escrito para auditar. O projeto foi escrito para ajudar desenvolvedores e analistas a encontrar configurações expostas antes que vire incidente.

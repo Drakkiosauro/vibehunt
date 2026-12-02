@@ -1,0 +1,2 @@
+[console_scripts]
+vibehunt = vibehunt.cli:app
